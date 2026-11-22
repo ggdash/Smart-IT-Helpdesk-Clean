@@ -15,6 +15,43 @@ from urllib.request import Request, urlopen
 logger = logging.getLogger('helpdesk.mail')
 
 
+
+def _classify_resend_rejection(exc):
+    """Read the provider error privately and emit only a safe diagnostic label.
+
+    The provider's raw response may contain personal addresses or request
+    metadata, so never put the raw response into a production log.
+    """
+    try:
+        payload = json.loads(exc.read(4096).decode('utf-8', errors='replace'))
+        if not isinstance(payload, dict):
+            return 'unknown', 'unclassified'
+        kind = str(payload.get('name') or payload.get('error') or '').strip().lower()
+        if kind not in {'validation_error', 'restricted_api_key',
+                        'suspended_api_key', 'invalid_permission',
+                        'missing_api_key', 'email_above_quota'}:
+            kind = 'unknown'
+        message = str(payload.get('message') or '').lower()
+        if 'only send testing emails' in message or ('testing emails' in message and 'own email' in message):
+            reason = 'testing_recipient_restriction'
+        elif 'domain' in message and ('not verified' in message or 'verify a domain' in message):
+            reason = 'sender_domain_not_verified'
+        elif 'api key' in message and ('not active' in message or 'inactive' in message):
+            reason = 'api_key_inactive'
+        elif 'api key' in message and 'suspend' in message:
+            reason = 'api_key_suspended'
+        elif 'required scopes' in message or 'permission' in message:
+            reason = 'api_key_permissions'
+        elif 'quota' in message or 'limit' in message:
+            reason = 'account_limit'
+        elif 'invalid' in message and ('key' in message or 'token' in message):
+            reason = 'invalid_api_key'
+        else:
+            reason = 'unclassified'
+        return kind, reason
+    except (ValueError, UnicodeError, OSError, TypeError):
+        return 'unknown', 'unclassified'
+
 def is_email_configured() -> bool:
     return bool(os.getenv('RESEND_API_KEY', '').strip() or (os.getenv('SMTP_HOST', '').strip() and os.getenv('SMTP_FROM', '').strip()))
 
@@ -50,8 +87,10 @@ def send_service_email(recipient: str, subject: str, message: str, event_id: str
             logger.info('Resend-მა მიიღო პაროლის აღდგენის წერილის მოთხოვნა.')
             return True
         except HTTPError as exc:
-            # No response body or reset URL is logged (avoid leaking tokens).
-            logger.error('Resend API-მ უარყო წერილი (HTTP %d).', exc.code)
+            # Logs only known-safe error categories, never email, code or API key.
+            kind, reason = _classify_resend_rejection(exc)
+            logger.error('Resend API-მ უარყო წერილი (HTTP %d; ტიპი=%s; მიზეზი=%s).',
+                         exc.code, kind, reason)
             return False
         except (URLError, TimeoutError, OSError, ValueError):
             logger.error('Resend API-თან კავშირი ვერ შედგა (დეტალები დამალულია).')
