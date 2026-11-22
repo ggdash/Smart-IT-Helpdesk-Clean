@@ -1,0 +1,44 @@
+SMART IT HELPDESK — ახალი, გასაშლელი GitHub/Railway პაკეტი
+
+ეს ZIP სპეციალურად არის აწყობილი ისე, რომ არქივის პირველივე დონეზე იყოს:
+app/  Dockerfile  requirements.txt  railway.json  README.md
+
+შენ უკვე შექმენი Private repository:
+https://github.com/ggdash/Smart-IT-Helpdesk-Clean
+ახალი repository აღარ შექმნა.
+
+ზუსტი პროცესი Windows-ზე:
+
+1) გადმოწერე ეს ZIP და გახსენი File Explorer-ში.
+2) დააჭირე Right click -> Extract All და დაასრულე ამოარქივება.
+3) გახსენი ამოარქივებული საქაღალდე. პირდაპირ უნდა ჩანდეს app საქაღალდე
+   და Dockerfile. თუ მათთან ერთად კიდევ ერთი შიდა საქაღალდეა, შედი შიგნით.
+4) გაუშვი CHECK_STRUCTURE_WINDOWS.bat. უნდა გამოჩნდეს:
+   [OK] PROJECT STRUCTURE IS CORRECT.
+5) GitHub Desktop-ში აირჩიე File -> Clone repository...
+   GitHub.com ჩანართში აირჩიე ggdash/Smart-IT-Helpdesk-Clean
+   ან URL: https://github.com/ggdash/Smart-IT-Helpdesk-Clean
+   და დააჭირე Clone-ს.
+6) GitHub Desktop-ში აირჩიე Repository -> Show in Explorer.
+   გაიხსნება კლონირებული Repository-ის საქაღალდე.
+7) ამოარქივებული საქაღალდის *შიგთავსი* დააკოპირე (Ctrl+A -> Ctrl+C)
+   და ჩასვი კლონირებულ Repository-ში (Ctrl+V).
+   მნიშვნელოვანი: არ წაშალო არსებული დამალული .git საქაღალდე.
+8) გადაამოწმე, რომ კლონირებულ საქაღალდეში პირდაპირ არის
+   app/main.py, app/bootstrap_cloud.py, Dockerfile, railway.json.
+   არ უნდა მიიღო Smart-IT-Helpdesk-Clean/Smart_IT_Helpdesk/app/ სტრუქტურა.
+9) GitHub Desktop-ში Changes-ის სიაში უნდა ჩანდეს
+   app/main.py და app/bootstrap_cloud.py (არა მარტო main.py).
+10) ქვემოთ Summary ჩაწერე Initial clean deployment -> Commit to main.
+11) დააჭირე Push origin-ს.
+12) გახსენი GitHub-ის Repository და გადაამოწმე, რომ app საქაღალდე ჩანს.
+
+მხოლოდ ამის შემდეგ გადავიდეთ Railway-ზე. ახალ პროექტს დაუკავშირე
+ეს Repository, Builder: Dockerfile, Root Directory: /,
+Dockerfile Path: Dockerfile, Custom Start Command: ცარიელი.
+პირველ ეტაპზე არც ძველი PostgreSQL წაშალო, არც ძველი საიტი.
+
+უსაფრთხოება: ეს ZIP არ შეიცავს შენს .env ფაილს, პაროლებს,
+მონაცემთა ბაზას ან მომხმარებელთა ატვირთულ ფაილებს.
+რეალური .env, API გასაღებები, ან პერსონალური მონაცემები GitHub-ზე არ ატვირთო.
+დაყენებამდე შეამოწმე Railway-ის მიმდინარე ტარიფებიც.
