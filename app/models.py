@@ -39,6 +39,30 @@ class PasswordReset(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
+class EmailVerification(Base):
+    __tablename__ = 'email_verifications'
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=ident)
+    user_id: Mapped[str] = mapped_column(ForeignKey('users.id'), index=True)
+    code_hash: Mapped[str] = mapped_column(String(255))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+class PasswordResetCode(Base):
+    __tablename__ = 'password_reset_codes'
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=ident)
+    user_id: Mapped[str] = mapped_column(ForeignKey('users.id'), index=True)
+    code_hash: Mapped[str] = mapped_column(String(255))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+class GoogleIdentity(Base):
+    __tablename__ = 'google_identities'
+    google_sub: Mapped[str] = mapped_column(String(255), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey('users.id'), unique=True, index=True)
+
+
 class Category(Base):
     __tablename__ = 'categories'
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=ident)

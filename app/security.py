@@ -85,3 +85,19 @@ def staff_read(user: User=Depends(current_user)) -> User:
     if user.role not in ('ADMIN','AGENT'):
         raise HTTPException(403,'ამ გვერდზე წვდომა შეზღუდულია.')
     return user
+
+
+# Product policy: at least 12 characters plus a capital, a digit and a symbol.
+# NIST SP 800-63B-4 itself recommends length + compromised-password checks,
+# and explicitly discourages mandatory character classes. This is a requested
+# organization-specific policy, not an attribution to NIST.
+def validate_new_password(password: str) -> None:
+    if not (12 <= len(password) <= 128):
+        raise HTTPException(422, 'პაროლი უნდა შეიცავდეს 12-დან 128-მდე სიმბოლოს.')
+    if not any(char.isupper() for char in password):
+        raise HTTPException(422, 'პაროლი უნდა შეიცავდეს მინიმუმ ერთ დიდ ასოს.')
+    if not any(char.isdigit() for char in password):
+        raise HTTPException(422, 'პაროლი უნდა შეიცავდეს მინიმუმ ერთ ციფრს.')
+    import unicodedata
+    if not any(unicodedata.category(char).startswith(('P','S')) for char in password):
+        raise HTTPException(422, 'პაროლი უნდა შეიცავდეს მინიმუმ ერთ სპეციალურ სიმბოლოს (!@#₾...).')

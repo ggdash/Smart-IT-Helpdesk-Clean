@@ -1,0 +1,106 @@
+"""Password reset delivery for Railway (HTTPS Resend API; optional SMTP legacy fallback).
+
+Never log a password reset token or an API credential. In production, prefer
+RESEND_API_KEY (HTTPS) because Railway Free/Trial/Hobby block outbound SMTP.
+"""
+import hashlib
+import json
+import logging
+import os
+import smtplib
+from email.message import EmailMessage
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+logger = logging.getLogger('helpdesk.mail')
+
+
+def is_email_configured() -> bool:
+    return bool(os.getenv('RESEND_API_KEY', '').strip() or (os.getenv('SMTP_HOST', '').strip() and os.getenv('SMTP_FROM', '').strip()))
+
+
+def send_service_email(recipient: str, subject: str, message: str, event_id: str) -> bool:
+    key = os.getenv('RESEND_API_KEY', '').strip()
+    if key:
+        sender = os.getenv('RESEND_FROM', 'Smart IT Helpdesk <onboarding@resend.dev>').strip()
+        if not sender:
+            logger.warning('RESEND_FROM ცარიელია; აღდგენის წერილი არ გაიგზავნა.')
+            return False
+        payload = {
+            'from': sender,
+            'to': [recipient],
+            'subject': subject,
+            'text': message,
+        }
+        request = Request(
+            'https://api.resend.com/emails',
+            data=json.dumps(payload, ensure_ascii=False).encode('utf-8'),
+            headers={
+                'Authorization': 'Bearer ' + key,
+                'Content-Type': 'application/json',
+                'Idempotency-Key': hashlib.sha256(event_id.encode('utf-8')).hexdigest(),
+            },
+            method='POST',
+        )
+        try:
+            with urlopen(request, timeout=12) as response:
+                if response.status not in (200, 201, 202):
+                    logger.error('Resend ელფოსტა ვერ გაიგზავნა (HTTP %d).', response.status)
+                    return False
+            logger.info('Resend-მა მიიღო პაროლის აღდგენის წერილის მოთხოვნა.')
+            return True
+        except HTTPError as exc:
+            # No response body or reset URL is logged (avoid leaking tokens).
+            logger.error('Resend API-მ უარყო წერილი (HTTP %d).', exc.code)
+            return False
+        except (URLError, TimeoutError, OSError, ValueError):
+            logger.error('Resend API-თან კავშირი ვერ შედგა (დეტალები დამალულია).')
+            return False
+
+    host = os.getenv('SMTP_HOST', '').strip()
+    sender = os.getenv('SMTP_FROM', '').strip()
+    if not (host and sender):
+        logger.warning('ელფოსტის სერვისი არ არის კონფიგურირებული; მიუთითეთ RESEND_API_KEY.')
+        return False
+
+    msg = EmailMessage()
+    msg['Subject'] = subject
+    msg['From'] = sender
+    msg['To'] = recipient
+    msg.set_content(message)
+    try:
+        port = int(os.getenv('SMTP_PORT', '587'))
+        smtp = smtplib.SMTP_SSL(host, port, timeout=10) if port == 465 else smtplib.SMTP(host, port, timeout=10)
+        with smtp:
+            if port != 465:
+                smtp.starttls()
+            username = os.getenv('SMTP_USERNAME', '').strip()
+            password = os.getenv('SMTP_PASSWORD', '')
+            if username:
+                smtp.login(username, password)
+            smtp.send_message(msg)
+        return True
+    except Exception:
+        logger.error('SMTP წერილის გაგზავნა ვერ მოხერხდა (მონაცემები დამალულია).')
+        return False
+
+
+def send_password_reset_email(recipient: str, reset_link: str) -> bool:
+    return send_service_email(recipient, 'Smart IT Helpdesk — პაროლის აღდგენა',
+        'გამარჯობა!\n\nპაროლის აღსადგენად გახსენით ბმული (20 წუთის განმავლობაში):\n'
+        + reset_link + '\n\nთუ აღდგენა თქვენ არ მოგითხოვიათ, უგულებელყავით წერილი.',
+        'reset:' + reset_link)
+
+
+def send_verification_email(recipient: str, code: str, event_id: str) -> bool:
+    return send_service_email(recipient, 'Smart IT Helpdesk — ელფოსტის დადასტურება',
+        'გამარჯობა!\n\nთქვენი ელფოსტის დადასტურების კოდია: ' + code +
+        '\n\nკოდი მოქმედებს 15 წუთი.\nთუ ანგარიში თქვენ არ შეგიქმნიათ, უგულებელყავით წერილი.',
+        'verify:' + event_id)
+
+
+def send_password_reset_code_email(recipient: str, code: str, event_id: str) -> bool:
+    return send_service_email(recipient, 'Smart IT Helpdesk — პაროლის აღდგენის კოდი',
+        'გამარჯობა!\n\nპაროლის შეცვლის დასადასტურებელი კოდია: '+code+
+        '\n\nკოდი მოქმედებს 15 წუთი.\nთუ მოთხოვნა თქვენ არ გაგიგზავნიათ, უგულებელყავით წერილი.',
+        'reset-code:' + event_id)

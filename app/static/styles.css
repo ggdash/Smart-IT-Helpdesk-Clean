@@ -318,3 +318,102 @@ button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible,
 }
 .notice-toggle{position:relative}
 .top-unread{position:absolute;top:-4px;right:-4px;display:flex;align-items:center;justify-content:center;min-width:15px;height:15px;padding:0 3px;border-radius:10px;background:#fc6c89;color:white;border:2px solid var(--bg);font-size:9px;font-weight:900;line-height:1}
+
+/* v6 Accessibility, mobile drawer, typography and sticky actions */
+:root{font-family:"FiraGO","Noto Sans Georgian","Segoe UI",sans-serif}
+body,button,input,textarea,select{font-family:"FiraGO","Noto Sans Georgian","Segoe UI",sans-serif}
+html,body{max-width:100%;overflow-x:clip}
+.shell,.main-area,.content{min-width:0}
+.brand-link{border:0;background:none;color:inherit;cursor:pointer;text-align:left;padding:0;display:flex;align-items:center;gap:8px}
+.brand-link:hover .brand-icon{filter:brightness(1.3);box-shadow:0 0 20px var(--accent)}
+.brand-link:focus-visible{outline:2px solid var(--accent);outline-offset:4px;border-radius:9px}
+.sidebar{height:100dvh;min-height:0;overflow:hidden;overscroll-behavior:contain}
+.sidebar .brandmark{flex-shrink:0}
+.sidebar .role-identity{flex-shrink:0;min-width:0}
+.sidebar .role-identity>div{min-width:0}
+.sidebar .role-identity strong{overflow-wrap:anywhere;line-height:1.45;font-size:clamp(11px,1.05vw,13px)}
+.sidebar-nav-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:3px 2px 15px;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+.sidebar-nav-scroll::-webkit-scrollbar{width:5px}
+.sidebar-nav-scroll::-webkit-scrollbar-thumb{background:var(--line);border-radius:20px}
+.sidebar-bottom{margin-top:auto;flex:0 0 auto;padding-top:10px;border-top:1px solid var(--line);background:var(--panel)}
+.sidebar-help{padding:11px;margin-bottom:9px}
+.sidebar-help p{line-height:1.55;margin-bottom:8px}
+.sidebar-profile{padding:9px 0 2px}
+.sidebar-profile .btn[data-action="logout"]{min-width:38px;min-height:38px;border:1px solid var(--line)}
+.header-logout{color:var(--red)!important;min-height:38px;min-width:38px}
+.header-logout:hover{background:color-mix(in srgb,var(--red) 15%,transparent)!important;box-shadow:0 0 18px color-mix(in srgb,var(--red) 20%,transparent)}
+.btn:hover,.nav-link:hover,.user-nav-link:hover{transition:transform .18s ease,box-shadow .18s ease,background .18s ease;color:var(--accent);box-shadow:0 0 15px color-mix(in srgb,var(--accent) 17%,transparent)}
+.btn:focus-visible,.nav-link:focus-visible,.user-nav-link:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.auth-return{margin:20px 0 0}.auth-return .about-return{min-height:45px;border:1px solid var(--accent);font-weight:800;box-shadow:0 3px 20px var(--accent-dark);display:flex;align-items:center;justify-content:center;gap:10px}
+.auth-oauth{padding-top:10px}.auth-or{display:flex;align-items:center;gap:12px;justify-content:center;color:var(--muted);font-size:12px;margin:10px 0}
+.auth-or::before,.auth-or::after{content:'';height:1px;flex:1;background:var(--line)}#google-signin{display:flex;justify-content:center;min-height:44px}
+.user-nav-logout{color:var(--red)!important;display:none;align-items:center;gap:8px}
+/* About cards use theme-appropriate colors, never dark text on dark cards. */
+.about-roles .public-role{color:var(--txt)!important;background:var(--panel)!important;border:1px solid var(--line)!important}
+.about-roles .public-role h3{color:var(--txt)!important}
+.about-roles .public-role p{color:var(--muted)!important}
+:root.light .about-roles .public-role{color:#17273a!important;background:#fff!important;border-color:#dfe6f1!important}
+:root.light .about-roles .public-role h3{color:#17273a!important}
+:root.light .about-roles .public-role p{color:#52637b!important}
+:root.light .about-callout{background:linear-gradient(105deg,#fff,#eae5ff);color:#17273a}
+:root.light .about-steps article{background:#fff!important;border-color:#dfe6f1!important}
+:root.light .about-steps article h3{color:#17273a!important}
+:root.light .about-steps article p{color:#52637b!important}
+@media(max-height:760px){.sidebar-help p{display:none}.sidebar-help{padding:8px}.sidebar-help .btn{padding:7px}.sidebar-nav-scroll .nav-link{padding-block:9px}.sidebar .role-identity{margin-bottom:7px}}
+@media(max-height:510px){.sidebar-help{display:none!important}.sidebar-nav-scroll .nav-link{padding-block:7px}.sidebar-profile .avatar{width:29px;height:29px}}
+@media(max-width:1100px){.topbar{padding-inline:12px}.topbar-left{min-width:0;flex:1}.breadcrumb{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.topbar-actions{gap:3px}.topbar-date{display:none}}
+/* Ensure all three roles can open their own off-canvas drawer at tablet and mobile widths. */
+@media(max-width:1000px){
+  .role-admin .sidebar,.role-agent .sidebar{width:min(340px,86vw)!important;max-width:86vw;position:fixed!important;inset:0 auto 0 0;top:0;bottom:0;z-index:80!important;transform:translateX(-105%);box-shadow:0 15px 40px #0007;padding:17px 14px;transition:transform .24s ease}
+  .role-admin .sidebar.open,.role-agent .sidebar.open{transform:translateX(0)!important}
+  .role-admin .sidebar .nav-text,.role-agent .sidebar .nav-text,.side-collapsed .sidebar .nav-text,
+  .role-admin .sidebar .role-identity>div:last-child,.role-agent .sidebar .role-identity>div:last-child,
+  .role-admin .sidebar .brandmark>span:last-child,.role-agent .sidebar .brandmark>span:last-child,
+  .role-admin .sidebar .sidebar-help,.role-agent .sidebar .sidebar-help,
+  .role-admin .sidebar .nav-title,.role-agent .sidebar .nav-title,
+  .role-admin .sidebar .sidebar-profile>div,.role-agent .sidebar .sidebar-profile>div{display:block!important}
+  .role-admin .sidebar .nav-link,.role-agent .sidebar .nav-link{justify-content:flex-start!important;padding:10px 12px!important}
+  .role-admin .sidebar .brandmark,.role-agent .sidebar .brandmark,.role-admin .sidebar .role-identity,.role-agent .sidebar .role-identity{justify-content:flex-start!important}
+  .role-admin .sidebar .sidebar-profile .avatar,.role-agent .sidebar .sidebar-profile .avatar{display:grid!important}
+  .role-admin .sidebar .sidebar-profile,.role-agent .sidebar .sidebar-profile{justify-content:flex-start!important}
+  .role-admin .sidebar .sidebar-profile button,.role-agent .sidebar .sidebar-profile button{margin-left:auto}
+  .role-admin .menu-toggle,.role-agent .menu-toggle{display:flex!important}
+  .role-admin.mobile-nav-open .mobile-backdrop,.role-agent.mobile-nav-open .mobile-backdrop{display:block;position:fixed;inset:0;border:0;background:#02061799;z-index:65}
+  .role-user .user-horizontal{position:absolute;top:100%;left:10px;right:10px;max-width:none!important;width:auto;background:var(--panel);border:1px solid var(--line);box-shadow:var(--shadow);border-radius:15px;padding:10px;flex-direction:column;align-items:stretch;z-index:90;display:none}
+  .role-user.mobile-nav-open .user-horizontal{display:flex!important}
+  .role-user .user-nav-link{text-align:left;white-space:normal;min-height:42px}
+  .role-user .user-nav-logout{display:flex!important}
+  .role-user.mobile-nav-open .mobile-backdrop{display:block;position:fixed;inset:0;border:0;background:#02061799;z-index:25}
+  .role-user .menu-toggle{display:flex!important}
+  .role-user .topbar{position:sticky;z-index:75}
+  .side-collapsed .sidebar-nav-scroll .nav-text{display:block!important}
+}
+@media(max-width:650px){
+  .topbar{height:66px!important;padding:0 9px!important;gap:4px!important;min-width:0}
+  .topbar-left{gap:7px!important;min-width:0;overflow:hidden}
+  .topbar .breadcrumb{font-size:clamp(10px,2.9vw,13px);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .breadcrumb-prefix{display:none}
+  .topbar-actions{gap:2px!important}
+  .topbar-actions [data-action="global-search"],.topbar-actions .top-profile,.topbar-actions .header-compact-toggle{display:none!important}
+  .topbar-actions .btn.iconbtn{padding:5px!important;min-width:32px!important}
+  .topbar-actions .btn.iconbtn svg{width:17px;height:17px}
+  .role-user .topbar-left .user-brand{display:none}
+  .role-user .topbar-left:after{content:"მენიუ";font-size:12px;color:var(--txt);font-weight:800}
+  .role-user .topbar-actions [data-nav="notifications"]{display:inline-flex!important}
+  .grid-stats,.user-category-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .stat-card{min-height:120px;padding:15px}
+  .content{padding-inline:14px!important}
+  .about-callout h2{font-size:20px}
+}
+@media(max-width:390px){.topbar-actions .notice-toggle{display:none!important}.topbar-actions .btn{min-width:30px!important}.role-user .topbar-left:after{display:none}}
+
+.sidebar-ai-shortcut{display:flex;justify-content:center;align-items:center;gap:9px;margin-bottom:8px;border:1px solid var(--line);font-weight:850;white-space:normal}
+.side-collapsed .sidebar-ai-shortcut span,.role-agent .sidebar-ai-shortcut span{display:none}
+@media(max-width:1000px){.role-admin .sidebar-ai-shortcut span,.role-agent .sidebar-ai-shortcut span{display:inline!important}}
+/* Keep the clickable Smart IT Helpdesk mark visible even on narrow user screens. */
+@media(max-width:650px){
+  .role-user .topbar-left .user-brand{display:block!important;flex:0 0 auto}
+  .role-user .topbar-left .user-brand .brandmark{display:inline-flex;gap:0}
+  .role-user .topbar-left .user-brand .brandmark>span:last-child{display:none!important}
+  .role-user .topbar-left:after{display:none!important}
+}

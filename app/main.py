@@ -5,8 +5,6 @@ import json
 import logging
 import os
 import secrets
-import smtplib
-from email.message import EmailMessage
 from pathlib import Path
 from typing import Literal
 from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile
@@ -17,11 +15,12 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session as DBSession
 from .db import Base, ROOT, UPLOAD_ROOT, engine, SessionLocal, session_scope
 from .models import (AIMessage, Article, Attachment, AuditLog, Category, Conversation,
-    Notification, PasswordReset, Session, Ticket, TicketMessage, User, utcnow)
+    Notification, PasswordReset, PasswordResetCode, EmailVerification, GoogleIdentity, Session, Ticket, TicketMessage, User, utcnow)
 from .security import (SESSION_COOKIE, admin, admin_read, create_session, csrf_check,
-    current_user, digest, hash_password, rate_limit, staff, staff_read, verify_password)
+    current_user, digest, hash_password, rate_limit, staff, staff_read, verify_password, validate_new_password)
 from .seed import seed
 from . import ai
+from .email_delivery import send_password_reset_email, send_password_reset_code_email, send_verification_email, is_email_configured
 
 logger = logging.getLogger('helpdesk')
 @asynccontextmanager
@@ -51,7 +50,7 @@ async def security_headers(request: Request, call_next):
     response.headers['X-Frame-Options']='DENY'
     response.headers['Referrer-Policy']='no-referrer'
     response.headers['Cache-Control']='no-store'
-    response.headers['Content-Security-Policy']="default-src 'self'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    response.headers['Content-Security-Policy']="default-src 'self'; img-src 'self' data: https://lh3.googleusercontent.com; media-src 'self' blob:; connect-src 'self' https://accounts.google.com; script-src 'self' https://accounts.google.com; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; font-src 'self' https://cdn.jsdelivr.net data:; frame-src https://accounts.google.com; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
     return response
 
 @app.get('/')
@@ -60,7 +59,7 @@ def index():
 
 @app.get('/api/config')
 def config(db:DBSession=Depends(session_scope)):
-    return {'ai_enabled':ai.available(),'admin_exists':db.scalar(select(User.id).where(User.role=='ADMIN')) is not None,'locale':'ka-GE','local_only':os.getenv('APP_ENV', 'local').lower() != 'production'}
+    return {'ai_enabled':ai.available(),'admin_exists':db.scalar(select(User.id).where(User.role=='ADMIN')) is not None,'locale':'ka-GE','local_only':os.getenv('APP_ENV', 'local').lower() != 'production','google_client_id':os.getenv('GOOGLE_CLIENT_ID',''),'email_verification_required':os.getenv('APP_ENV','local').lower()=='production'}
 
 class Credentials(BaseModel):
     email:str=Field(min_length=5,max_length=255)
@@ -89,9 +88,20 @@ class ChangePassword(BaseModel):
     new_password:str=Field(min_length=12,max_length=128)
 class ResetRequest(BaseModel):
     email:str
+class ResetCodeComplete(BaseModel):
+    email: str
+    code: str=Field(min_length=6,max_length=6,pattern=r'^\d{6}$')
+    new_password: str=Field(min_length=12,max_length=128)
 class ResetComplete(BaseModel):
     token:str
     new_password:str=Field(min_length=12,max_length=128)
+class VerificationRequest(BaseModel):
+    email:str
+    code:str=Field(min_length=6,max_length=6,pattern=r'^\d{6}$')
+class VerificationResend(BaseModel):
+    email:str
+class GoogleCredentials(BaseModel):
+    credential:str=Field(min_length=50,max_length=12000)
 class ArticleInput(BaseModel):
     category_id:str
     title:str=Field(min_length=4,max_length=180)
@@ -152,21 +162,148 @@ def notify(db,user_id,text):
 def set_cookie(response,token,remember):
     response.set_cookie(SESSION_COOKIE,token,httponly=True,secure=os.getenv('APP_ENV','local').lower()=='production',samesite='lax',path='/',max_age=(30*86400 if remember else None))
 
+def verification_required() -> bool:
+    return os.getenv('APP_ENV','local').lower() == 'production'
+
+
+def new_email_code(db: DBSession, user: User) -> tuple[str, str]:
+    # Never persist a plaintext verification code.
+    for old in db.scalars(select(EmailVerification).where(EmailVerification.user_id==user.id, EmailVerification.used_at==None)).all():
+        db.delete(old)
+    code=f'{secrets.randbelow(1000000):06d}'
+    challenge=EmailVerification(user_id=user.id,code_hash=hash_password(code),
+        expires_at=utcnow()+timedelta(minutes=15))
+    db.add(challenge)
+    db.flush()
+    return code, challenge.id
+
+
 @app.post('/api/auth/register')
 def register(inp:Registration,request:Request,response:Response,db:DBSession=Depends(session_scope)):
     rate_limit(request,'register',5,600)
+    validate_new_password(inp.password)
     email=ensure_email(inp.email)
     if db.scalar(select(User.id).where(User.email==email)):
         raise HTTPException(409,'ეს ელფოსტა უკვე რეგისტრირებულია.')
+    must_verify=verification_required()
+    if must_verify and not is_email_configured():
+        raise HTTPException(503,'ელფოსტის დადასტურება ჯერ არ არის გამართული. ადმინისტრატორმა უნდა დააკავშიროს Resend API.')
     user=User(first_name=inp.first_name.strip(),last_name=inp.last_name.strip(),email=email,
-        password_hash=hash_password(inp.password),role='USER',department=inp.department.strip() or 'ზოგადი')
+        password_hash=hash_password(inp.password),role='USER',department=inp.department.strip() or 'ზოგადი',is_active=not must_verify)
     db.add(user)
     db.flush()
-    audit(db,user,'რეგისტრაცია','ახალი მომხმარებელი')
+    if must_verify:
+        code, event_id=new_email_code(db,user)
+        if not send_verification_email(email,code,event_id):
+            db.rollback()
+            raise HTTPException(502,'დადასტურების კოდი ვერ გაიგზავნა. გადაამოწმეთ ელფოსტის სერვისის კონფიგურაცია.')
+    audit(db,user,'რეგისტრაცია','ახალი მომხმარებელი — '+('დადასტურების მოლოდინში' if must_verify else 'აქტიური'))
+    db.commit()
+    if must_verify:
+        return {'verification_required':True,'message':'დადასტურების 6-ნიშნა კოდი გამოგზავნილია თქვენს ელფოსტაზე. შეიყვანეთ იგი ანგარიშის გასააქტიურებლად.'}
+    token,_=create_session(db,user,False)
+    set_cookie(response,token,False)
+    return {'user':as_user(user),'verification_required':False}
+
+
+@app.post('/api/auth/verify-email')
+def verify_email(inp:VerificationRequest,request:Request,response:Response,db:DBSession=Depends(session_scope)):
+    rate_limit(request,'verify-email',10,600)
+    email=ensure_email(inp.email)
+    user=db.scalar(select(User).where(User.email==email))
+    if not user or user.is_active:
+        raise HTTPException(400,'დადასტურების კოდი არასწორია ან ანგარიშის გააქტიურება აღარ არის საჭირო.')
+    challenge=db.scalar(select(EmailVerification).where(EmailVerification.user_id==user.id,EmailVerification.used_at==None).order_by(EmailVerification.expires_at.desc()))
+    if not challenge or challenge.expires_at.replace(tzinfo=None)<utcnow().replace(tzinfo=None):
+        raise HTTPException(400,'კოდის ვადა ამოიწურა. მოითხოვეთ ახალი კოდი.')
+    if challenge.attempts>=5:
+        raise HTTPException(429,'კოდის შეყვანის მცდელობების ლიმიტი ამოიწურა. მოითხოვეთ ახალი კოდი.')
+    challenge.attempts+=1
+    if not verify_password(challenge.code_hash,inp.code):
+        db.commit()
+        raise HTTPException(400,'დადასტურების კოდი არასწორია.')
+    challenge.used_at=utcnow()
+    user.is_active=True
+    audit(db,user,'ელფოსტის დადასტურება')
+    db.commit()
+    token,_=create_session(db,user,False)
+    set_cookie(response,token,False)
+    return {'user':as_user(user),'message':'ელფოსტა დადასტურებულია.'}
+
+
+@app.post('/api/auth/resend-verification')
+def resend_verification(inp:VerificationResend,request:Request,db:DBSession=Depends(session_scope)):
+    rate_limit(request,'resend-verification',3,600)
+    email=ensure_email(inp.email)
+    user=db.scalar(select(User).where(User.email==email,User.is_active==False))
+    # Do not allow reactivation of accounts disabled by admins.
+    pending=(db.scalar(select(EmailVerification.id).where(EmailVerification.user_id==user.id)) if user else None)
+    if user and pending and is_email_configured():
+        code,event_id=new_email_code(db,user)
+        if not send_verification_email(email,code,event_id):
+            db.rollback()
+            raise HTTPException(502,'კოდის გაგზავნა ვერ მოხერხდა. სცადეთ მოგვიანებით.')
+        db.commit()
+    return {'message':'თუ ელფოსტა ელოდება დადასტურებას, ახალი კოდი გაიგზავნება.'}
+
+
+def verify_google_id_token(credential: str, client_id: str) -> dict:
+    # Google-signed ID token must be verified server-side for signature, aud,
+    # issuer, exp. Client code is not trusted with establishing identity.
+    from google.oauth2 import id_token
+    from google.auth.transport import requests as google_requests
+    claims=id_token.verify_oauth2_token(credential,google_requests.Request(),client_id)
+    if claims.get('iss') not in ('https://accounts.google.com','accounts.google.com'):
+        raise ValueError('Invalid issuer')
+    if claims.get('email_verified') is not True or not claims.get('sub') or not claims.get('email'):
+        raise ValueError('Email is not verified')
+    return claims
+
+
+@app.post('/api/auth/google')
+def login_google(inp:GoogleCredentials,request:Request,response:Response,db:DBSession=Depends(session_scope)):
+    rate_limit(request,'google',10,600)
+    client_id=os.getenv('GOOGLE_CLIENT_ID','').strip()
+    if not client_id:
+        raise HTTPException(503,'Google-ით შესვლა ჯერ არ არის კონფიგურირებული.')
+    try:
+        claims=verify_google_id_token(inp.credential,client_id)
+    except Exception:
+        raise HTTPException(401,'Google ანგარიშის დადასტურება ვერ მოხერხდა.')
+    email=ensure_email(claims['email'])
+    subject=str(claims['sub'])
+    identity=db.get(GoogleIdentity,subject)
+    user=db.get(User,identity.user_id) if identity else db.scalar(select(User).where(User.email==email))
+    if user and user.role!='USER' and not identity:
+        raise HTTPException(403,'ადმინისტრატორისა და IT სპეციალისტის ანგარიშისთვის გამოიყენეთ ელფოსტა და პაროლი.')
+    if user and not user.is_active:
+        pending=db.scalar(select(EmailVerification).where(EmailVerification.user_id==user.id,EmailVerification.used_at==None))
+        if not pending or pending.expires_at.replace(tzinfo=None)<utcnow().replace(tzinfo=None):
+            raise HTTPException(403,'ეს ანგარიში დაბლოკილია.')
+        user.is_active=True
+        pending.used_at=utcnow()
+    if not user:
+        # Google-created accounts get an unusable random local password.
+        user=User(first_name=str(claims.get('given_name') or 'მომხმარებელი')[:80],
+                  last_name=str(claims.get('family_name') or 'Google')[:80],
+                  email=email,password_hash=hash_password(secrets.token_urlsafe(64)),role='USER',department='ზოგადი')
+        db.add(user)
+        db.flush()
+    if not identity:
+        linked=db.scalar(select(GoogleIdentity).where(GoogleIdentity.user_id==user.id))
+        if linked:
+            raise HTTPException(403,'ეს მომხმარებელი უკვე დაკავშირებულია სხვა Google ანგარიშთან.')
+        db.add(GoogleIdentity(google_sub=subject,user_id=user.id))
+    elif identity.user_id!=user.id:
+        raise HTTPException(403,'Google ანგარიში უკვე დაკავშირებულია სხვა მომხმარებელთან.')
+    if not user.is_active:raise HTTPException(403,'ანგარიში დაბლოკილია.')
+    user.last_login=utcnow()
+    audit(db,user,'Google-ით შესვლა')
     db.commit()
     token,_=create_session(db,user,False)
     set_cookie(response,token,False)
     return {'user':as_user(user)}
+
 
 @app.post('/api/auth/login')
 def login(inp:Credentials,request:Request,response:Response,db:DBSession=Depends(session_scope)):
@@ -199,43 +336,54 @@ def logout(request:Request,response:Response,user:User=Depends(csrf_check),db:DB
 def forgot(inp:ResetRequest,request:Request,db:DBSession=Depends(session_scope)):
     rate_limit(request,'forgot',3,600)
     email=ensure_email(inp.email)
+    production=verification_required()
+    if production and not is_email_configured():
+        raise HTTPException(503,'ელფოსტის სერვისი ჯერ არ არის გამართული. ადმინისტრატორმა უნდა დააკავშიროს Resend API.')
     user=db.scalar(select(User).where(User.email==email,User.is_active==True))
     if user:
-        token=secrets.token_urlsafe(36)
-        db.add(PasswordReset(id=digest(token),user_id=user.id,expires_at=utcnow()+timedelta(minutes=20)))
-        db.commit()
-        if os.getenv('APP_ENV','local').lower() == 'production':
-            # Production recovery tokens must never be written to shared hosting logs.
-            host = os.getenv('SMTP_HOST','').strip()
-            sender = os.getenv('SMTP_FROM','').strip()
-            public_base = os.getenv('PUBLIC_BASE_URL','').strip().rstrip('/')
-            if host and sender and public_base:
-                msg=EmailMessage()
-                msg['Subject']='Smart IT Helpdesk — პაროლის აღდგენა'
-                msg['From']=sender
-                msg['To']=email
-                msg.set_content('გამარჯობა!\n\nპაროლის აღსადგენად გახსენით ბმული (20 წუთის განმავლობაში):\n'+public_base+'/#/reset?token='+token+'\n\nთუ აღდგენა თქვენ არ მოგითხოვიათ, უგულებელყავით წერილი.')
-                try:
-                    port=int(os.getenv('SMTP_PORT','587'))
-                    if port == 465:
-                        smtp=smtplib.SMTP_SSL(host,port,timeout=10)
-                    else:
-                        smtp=smtplib.SMTP(host,port,timeout=10)
-                    with smtp:
-                        if port != 465:
-                            smtp.starttls()
-                        username=os.getenv('SMTP_USERNAME','').strip()
-                        password=os.getenv('SMTP_PASSWORD','')
-                        if username:
-                            smtp.login(username,password)
-                        smtp.send_message(msg)
-                except Exception:
-                    logger.exception('პაროლის აღდგენის წერილი ვერ გაიგზავნა. ტოკენი ლოგში არ ჩანს.')
-            else:
-                logger.warning('SMTP არ არის კონფიგურირებული; პაროლის აღდგენის ელფოსტა არ გაიგზავნა.')
+        if production:
+            for old in db.scalars(select(PasswordResetCode).where(PasswordResetCode.user_id==user.id,PasswordResetCode.used_at==None)).all():
+                db.delete(old)
+            code=f'{secrets.randbelow(1000000):06d}'
+            challenge=PasswordResetCode(user_id=user.id,code_hash=hash_password(code),expires_at=utcnow()+timedelta(minutes=15))
+            db.add(challenge)
+            db.flush()
+            if not send_password_reset_code_email(email,code,challenge.id):
+                db.rollback()
+                logger.error('პაროლის აღდგენის კოდი ვერ გაიგზავნა (კოდი ლოგში არ ჩანს).')
+                # Avoid confirming whether this email belongs to a registered user.
+                return {'message':'თუ ანგარიში არსებობს, პაროლის აღდგენის კოდი გაიგზავნება ელფოსტაზე.', 'code_mode':True}
+            db.commit()
         else:
+            token=secrets.token_urlsafe(36)
+            db.add(PasswordReset(id=digest(token),user_id=user.id,expires_at=utcnow()+timedelta(minutes=20)))
+            db.commit()
             logger.warning('ლოკალური პაროლის აღდგენის ბმული: http://127.0.0.1:3000/#/reset?token=%s',token)
-    return {'message':'თუ ანგარიში არსებობს, აღდგენის ინსტრუქცია გაიგზავნება ელფოსტაზე (ლოკალურად ბმული გამოჩნდება კონსოლში).'}
+    return {'message':'თუ ანგარიში არსებობს, პაროლის აღდგენის კოდი გაიგზავნება ელფოსტაზე.' if production else 'ლოკალური აღდგენის ბმული ჩაიწერა კონსოლში.', 'code_mode':production}
+
+
+@app.post('/api/auth/reset-with-code')
+def reset_with_code(inp:ResetCodeComplete,request:Request,db:DBSession=Depends(session_scope)):
+    rate_limit(request,'reset-code',8,600)
+    validate_new_password(inp.new_password)
+    email=ensure_email(inp.email)
+    user=db.scalar(select(User).where(User.email==email,User.is_active==True))
+    challenge=(db.scalar(select(PasswordResetCode).where(PasswordResetCode.user_id==user.id,PasswordResetCode.used_at==None).order_by(PasswordResetCode.expires_at.desc())) if user else None)
+    if not challenge or challenge.expires_at.replace(tzinfo=None)<utcnow().replace(tzinfo=None):
+        raise HTTPException(400,'აღდგენის კოდი არასწორია ან ვადა ამოიწურა.')
+    if challenge.attempts>=5:
+        raise HTTPException(429,'კოდის შეყვანის მცდელობები ამოიწურა. მოითხოვეთ ახალი კოდი.')
+    challenge.attempts+=1
+    if not verify_password(challenge.code_hash,inp.code):
+        db.commit()
+        raise HTTPException(400,'აღდგენის კოდი არასწორია.')
+    user.password_hash=hash_password(inp.new_password)
+    challenge.used_at=utcnow()
+    for session in db.scalars(select(Session).where(Session.user_id==user.id)).all():
+        db.delete(session)
+    audit(db,user,'პაროლის აღდგენა — ელფოსტის კოდი')
+    db.commit()
+    return {'message':'პაროლი შეიცვალა. ახლა შედით ახალი პაროლით.'}
 
 @app.post('/api/auth/reset')
 def reset(inp:ResetComplete,request:Request,db:DBSession=Depends(session_scope)):
@@ -245,6 +393,7 @@ def reset(inp:ResetComplete,request:Request,db:DBSession=Depends(session_scope))
         raise HTTPException(400,'აღდგენის ბმული არასწორია ან ვადა გაუვიდა.')
     user=db.get(User,rec.user_id)
     if not user or not user.is_active:raise HTTPException(403,'ანგარიში მიუწვდომელია.')
+    validate_new_password(inp.new_password)
     user.password_hash=hash_password(inp.new_password)
     rec.used_at=utcnow()
     for s in db.scalars(select(Session).where(Session.user_id==user.id)).all():db.delete(s)
@@ -294,6 +443,7 @@ def avatar(user_id:str,user:User=Depends(current_user),db:DBSession=Depends(sess
 def update_password(inp:ChangePassword,user:User=Depends(csrf_check),db:DBSession=Depends(session_scope)):
     user=db.get(User,user.id)
     if not verify_password(user.password_hash,inp.old_password):raise HTTPException(400,'მიმდინარე პაროლი არასწორია.')
+    validate_new_password(inp.new_password)
     user.password_hash=hash_password(inp.new_password)
     db.commit()
     return {'message':'პაროლი შეიცვალა.'}
@@ -339,6 +489,7 @@ def add_user(inp:UserInput,user:User=Depends(admin),db:DBSession=Depends(session
     email=ensure_email(inp.email)
     if db.scalar(select(User.id).where(User.email==email)):
         raise HTTPException(409,'ეს ელფოსტა უკვე გამოყენებულია.')
+    validate_new_password(inp.password)
     created=User(first_name=inp.first_name.strip(),last_name=inp.last_name.strip(),email=email,
         password_hash=hash_password(inp.password),role=inp.role,department=inp.department.strip() or 'ზოგადი')
     db.add(created);db.flush()
