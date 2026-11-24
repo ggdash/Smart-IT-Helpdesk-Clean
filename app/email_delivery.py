@@ -23,7 +23,18 @@ def _classify_resend_rejection(exc):
     metadata, so never put the raw response into a production log.
     """
     try:
-        payload = json.loads(exc.read(4096).decode('utf-8', errors='replace'))
+        body = exc.read(4096).decode('utf-8', errors='replace')
+        try:
+            payload = json.loads(body)
+        except ValueError:
+            # CDN / edge blocks often return HTML rather than Resend JSON.
+            # Log only a fixed classification, never raw response content.
+            lower = body.lower()
+            if 'error code: 1010' in lower or 'error 1010' in lower:
+                return 'edge_block', 'possible_cloudflare_1010'
+            if '<!doctype html' in lower or '<html' in lower:
+                return 'non_json_response', 'html_error_page'
+            return 'non_json_response', 'empty_response' if not body.strip() else 'unclassified'
         if not isinstance(payload, dict):
             return 'unknown', 'unclassified'
         kind = str(payload.get('name') or payload.get('error') or '').strip().lower()
@@ -75,6 +86,10 @@ def send_service_email(recipient: str, subject: str, message: str, event_id: str
             headers={
                 'Authorization': 'Bearer ' + key,
                 'Content-Type': 'application/json',
+                'Accept': 'application/json',
+                # A declared app User-Agent avoids Python-urllib's default UA.
+                # Some edge protections block generic Python-urllib requests.
+                'User-Agent': 'SmartITHelpdesk/6.0',
                 'Idempotency-Key': hashlib.sha256(event_id.encode('utf-8')).hexdigest(),
             },
             method='POST',
